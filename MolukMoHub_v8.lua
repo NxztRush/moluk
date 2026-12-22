@@ -34,7 +34,7 @@ if type(env) == "table" then
 	end
 end
 
-local HUB_VERSION = "v9.2"
+local HUB_VERSION = "v9.3"
 local CONFIG_FILE = "MolukMoHub_v81_config.json"
 
 -- ============================================================================
@@ -876,31 +876,84 @@ local function createESPModule(lp, gui, maid, S)
 	end
 end
 
-local function createBerlinRemotes(maid, showToast)
+local function createBerlinRemotes(lp, maid, showToast)
 	local aero = GAME_CONFIG.BerlinResponse.AeroRemotes
 	local serverDowned = false
+	local lastStateRaw = "none"
+	local lastPoll = 0
 
 	local function getRem(path)
 		if not ReplicatedStorage or not path then return nil end
 		return resolveInstancePath(ReplicatedStorage, path)
 	end
 
+	local function parseDownedValue(...)
+		local n = select("#", ...)
+		if n == 0 then return nil end
+		local first = select(1, ...)
+		-- Ignore events broadcast for other players
+		if typeof(first) == "Instance" and first:IsA("Player") and first ~= lp then
+			return nil
+		end
+		for i = 1, n do
+			local v = select(i, ...)
+			if type(v) == "boolean" then
+				return v
+			elseif type(v) == "string" then
+				local low = string.lower(v)
+				if low == "downed" or low == "dead" or low == "knocked" or low == "unconscious" or low == "dying" then
+					return true
+				elseif low == "alive" or low == "normal" or low == "revived" or low == "none" then
+					return false
+				end
+			elseif type(v) == "table" then
+				if v.Downed == true or v.IsDowned == true or v.Dead == true or v.IsDead == true then
+					return true
+				elseif v.Downed == false and (v.Dead == false or v.Dead == nil) then
+					return false
+				end
+			end
+		end
+		return nil
+	end
+
 	-- Listen to real-time DeathService.DeathStateChanged from Berlin Response server
 	local deathEvt = getRem(aero.DeathStateEvent)
 	if deathEvt and deathEvt:IsA("RemoteEvent") then
-		maid:add(deathEvt.OnClientEvent:Connect(function(state)
-			if type(state) == "boolean" then
-				serverDowned = state
-			elseif type(state) == "string" then
-				local low = string.lower(state)
-				serverDowned = (low == "downed" or low == "dead" or low == "knocked" or low == "unconscious")
-			elseif type(state) == "table" then
-				serverDowned = (state.Downed == true or state.IsDowned == true or state.Dead == true)
+		maid:add(deathEvt.OnClientEvent:Connect(function(...)
+			local parsed = parseDownedValue(...)
+			if parsed ~= nil then
+				serverDowned = parsed
+				lastStateRaw = tostring(select(1, ...))
 			end
 		end))
 	end
 
-	local function callRemote(path, label, verbose)
+	maid:add(lp.CharacterAdded:Connect(function()
+		serverDowned = false
+		lastStateRaw = "respawned"
+	end))
+
+	local function pollServerDowned()
+		local now = os.clock()
+		if (now - lastPoll) < 1.5 then return end
+		lastPoll = now
+		local getStateRem = getRem(aero.DeathGetState)
+		if getStateRem and getStateRem:IsA("RemoteFunction") then
+			task.spawn(function()
+				local ok, res = pcall(function() return getStateRem:InvokeServer() end)
+				if ok and res ~= nil then
+					local parsed = parseDownedValue(res)
+					if parsed ~= nil then
+						serverDowned = parsed
+						lastStateRaw = tostring(res)
+					end
+				end
+			end)
+		end
+	end
+
+	local function invokeWithFallback(path, label, verbose, argVariants)
 		local rem = getRem(path)
 		if not rem then
 			if verbose then showToast(label .. ": Remote nicht gefunden", Theme.Amber) end
@@ -908,13 +961,19 @@ local function createBerlinRemotes(maid, showToast)
 		end
 		if rem:IsA("RemoteFunction") then
 			task.spawn(function()
-				local ok, res = pcall(function() return rem:InvokeServer() end)
+				local variants = argVariants or { {} }
+				local lastRes = nil
+				for _, args in ipairs(variants) do
+					local ok, res, extra = pcall(function()
+						if #args == 0 then return rem:InvokeServer()
+						elseif #args == 1 then return rem:InvokeServer(args[1])
+						else return rem:InvokeServer(args[1], args[2]) end
+					end)
+					lastRes = ok and (tostring(res) .. (extra ~= nil and (" / " .. tostring(extra)) or "")) or ("ERR: " .. tostring(res))
+					if ok and res ~= false and res ~= nil then break end
+				end
 				if verbose then
-					if ok then
-						showToast(label .. " -> " .. tostring(res == nil and "OK" or res), Theme.Green)
-					else
-						showToast(label .. " Fehler: " .. tostring(res), Theme.Amber)
-					end
+					showToast(label .. " -> " .. tostring(lastRes or "OK"), Theme.Green)
 				end
 			end)
 			return true
@@ -928,17 +987,42 @@ local function createBerlinRemotes(maid, showToast)
 		return false
 	end
 
+	local function runDiagnostics()
+		local lines = { "=== Berlin Response Remote Diag ===" }
+		local checks = {
+			{ "DeathService.GetState()", aero.DeathGetState, {} },
+			{ "MedicService.GetDowned()", aero.GetDowned, {} },
+			{ "MedicService.HealSelf()", aero.HealSelf, {} },
+			{ "MedicService.Revive(lp)", aero.Revive, { lp } },
+		}
+		for _, c in ipairs(checks) do
+			local rem = getRem(c[2])
+			if rem and rem:IsA("RemoteFunction") then
+				local ok, r1, r2 = pcall(function()
+					if #c[3] == 1 then return rem:InvokeServer(c[3][1]) else return rem:InvokeServer() end
+				end)
+				table.insert(lines, c[1] .. " => " .. (ok and (tostring(r1) .. (r2 ~= nil and (" | " .. tostring(r2)) or "")) or ("ERR: " .. tostring(r1))))
+			else
+				table.insert(lines, c[1] .. " => NOT FOUND")
+			end
+		end
+		table.insert(lines, "serverDowned=" .. tostring(serverDowned) .. " (" .. lastStateRaw .. ")")
+		return table.concat(lines, "\n")
+	end
+
 	return {
-		isServerDowned   = function() return serverDowned end,
-		healSelf         = function(v) return callRemote(aero.HealSelf, "HealSelf", v) end,
-		revive           = function(v) return callRemote(aero.Revive, "Revive", v) end,
-		respawn          = function(v) return callRemote(aero.Respawn, "Respawn", v) end,
-		callMedic        = function(v) return callRemote(aero.CallMedic, "CallMedic", v) end,
-		instantRepair    = function(v) return callRemote(aero.InstantRepair, "InstantRepair", v) end,
-		refuelAnywhere   = function(v) return callRemote(aero.RefuelAnywhere, "Refuel", v) end,
-		toggleVehicleLock = function(v) return callRemote(aero.VehicleLock, "VehicleLock", v) end,
-		openTeamUI       = function(v) return callRemote(aero.ShowTeamUI, "TeamUI", v) end,
-		jailBuyFree      = function(v) return callRemote(aero.JailBuyFree, "JailBuyFree", v) end,
+		isServerDowned    = function() return serverDowned end,
+		pollServerDowned  = pollServerDowned,
+		runDiagnostics    = runDiagnostics,
+		healSelf          = function(v) return invokeWithFallback(aero.HealSelf, "HealSelf", v, { {}, { lp } }) end,
+		revive            = function(v) return invokeWithFallback(aero.Revive, "Revive", v, { { lp }, {} }) end,
+		respawn           = function(v) return invokeWithFallback(aero.Respawn, "Respawn", v, { {}, { true } }) end,
+		callMedic         = function(v) return invokeWithFallback(aero.CallMedic, "CallMedic", v, { {} }) end,
+		instantRepair     = function(v) return invokeWithFallback(aero.InstantRepair, "InstantRepair", v, { {} }) end,
+		refuelAnywhere    = function(v) return invokeWithFallback(aero.RefuelAnywhere, "Refuel", v, { {} }) end,
+		toggleVehicleLock = function(v) return invokeWithFallback(aero.VehicleLock, "VehicleLock", v) end,
+		openTeamUI        = function(v) return invokeWithFallback(aero.ShowTeamUI, "TeamUI", v) end,
+		jailBuyFree       = function(v) return invokeWithFallback(aero.JailBuyFree, "JailBuyFree", v, { {} }) end,
 	}
 end
 
@@ -2080,7 +2164,7 @@ local function boot()
 	-- ========================================================================
 	-- 14. BERLIN RESPONSE MODULE (VERIFIED AERO REMOTES + AUTO-RESPAWN/HEAL)
 	-- ========================================================================
-	local berlinRem = createBerlinRemotes(maid, showToast)
+	local berlinRem = createBerlinRemotes(lp, maid, showToast)
 	local lastSafeCF = nil
 	local pendingDeathReturn = false
 	local lastRespawnTry = 0
@@ -2314,6 +2398,14 @@ local function boot()
 		end
 	end
 
+	addActionButton(berlinScanCat, "Debug: Heal/Revive/State Antwort testen", Theme.BgCardAlt, function()
+		task.spawn(function()
+			local diag = berlinRem.runDiagnostics()
+			scanStatusLbl.Text = diag
+			if type(setclipboard) == "function" then pcall(setclipboard, diag) end
+			showToast("Diagnostik fertig (auch in Zwischenablage)", Theme.AccentCyan)
+		end)
+	end)
 	addActionButton(berlinScanCat, "Scan Berlin Response (Remotes / UI / Tools)", Theme.AccentSoft, runBerlinScanner)
 	addActionButton(berlinScanCat, "Bind gefundenen Heal-Remote", Theme.BgCardAlt, function()
 		local first = lastScanResults.healRemotes[1]
@@ -2449,10 +2541,10 @@ local function boot()
 			return pos
 		end
 
-		-- Priority 1: Enabled ProximityPrompt matching heal/osiris/revive keywords
+		-- Priority 1: ProximityPrompt matching heal/osiris/revive keywords (even if far away)
 		local bestPos, bestLabel, bestScore = nil, nil, 0
 		for _, inst in ipairs(workspace:GetDescendants()) do
-			if inst:IsA("ProximityPrompt") and inst.Enabled then
+			if inst:IsA("ProximityPrompt") then
 				local parent = inst.Parent
 				local part = (parent and parent:IsA("BasePart") and parent) or (parent and parent:FindFirstChildWhichIsA("BasePart"))
 				if part then
@@ -2472,7 +2564,7 @@ local function boot()
 					end
 				end
 			elseif (inst:IsA("Model") or inst:IsA("BasePart")) and bestScore < 10 then
-				if matchesAnyKeyword(inst.Name, { "osiris" }) then
+				if matchesAnyKeyword(inst.Name, { "osiris", "krankenhaus", "hospital", "notaufnahme" }) then
 					local pos = nil
 					if inst:IsA("BasePart") then
 						pos = inst.Position
@@ -3317,6 +3409,11 @@ local function boot()
 	end
 	addActionButton(mapLocCat, "Map-Orte in Workspace scannen", Theme.AccentSoft, scanMapLocations)
 
+	-- Auto-discover Osiris-Krankenhaus revive prompt/location once on boot
+	task.delay(1.5, function()
+		if running then pcall(function() findOsirisTarget(false) end) end
+	end)
+
 	-- Character Lifecycle Binding (Skins + Return-to-Death-Spot)
 	local function bindCharacter(char)
 		if not char then return end
@@ -3368,15 +3465,25 @@ local function boot()
 			local hum = char and char:FindFirstChildOfClass("Humanoid")
 			local hrp = char and char:FindFirstChild("HumanoidRootPart")
 
-			-- Track safe position & Berlin Response Survival
+			-- Track safe position & Berlin Response Survival (now also triggers automatically when DOWNED!)
+			if S.get("AutoRespawnEnabled") or S.get("OsirisAutoRevive") or S.get("AutoHealEnabled") then
+				berlinRem.pollServerDowned()
+			end
 			if hum and hrp then
 				local maxHp = math.max(hum.MaxHealth, 1)
 				local hpPct = (hum.Health / maxHp) * 100
-				if hum.Health > 0 and hrp.Position.Y > -200 then
+				local downed = isCharacterDowned(char, hum)
+				if hum.Health > 0 and not downed and hrp.Position.Y > -200 then
 					lastSafeCF = hrp.CFrame
 				end
-				if hum.Health <= 0 then
+				if hum.Health <= 0 or downed then
+					if S.get("ReturnToDeathSpot") and lastSafeCF then
+						pendingDeathReturn = true
+					end
 					if S.get("AutoRespawnEnabled") then tryRespawnAction() end
+					if S.get("AutoHealEnabled") and not S.get("AutoRespawnEnabled") then
+						tryHealAction(char, hum, hrp)
+					end
 				else
 					if S.get("AutoResetLowHP") and hpPct <= S.get("AutoResetThreshold") then
 						triggerManualReset()
