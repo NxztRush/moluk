@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Moluk Mo Hub v9.2 — Loadstring</title>
+  <style>
+    :root {
+      --bg: #0c0b11;
+      --surface: #14121c;
+      --card: #1b1826;
+      --border: #423a58;
+      --accent: #a86ce0;
+      --cyan: #48c6e8;
+      --green: #44d686;
+      --text: #f6f4fc;
+      --muted: #9a94ae;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top right, #231636 0%, var(--bg) 55%);
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .wrap {
+      width: 100%;
+      max-width: 720px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 24px;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 18px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 1.45rem;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .badge {
+      font-size: 0.78rem;
+      font-weight: 700;
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: rgba(168, 108, 224, 0.16);
+      border: 1px solid var(--accent);
+      color: var(--text);
+    }
+    .badge.green {
+      background: rgba(68, 214, 134, 0.14);
+      border-color: var(--green);
+      color: var(--green);
+    }
+    p.sub {
+      margin: 0 0 18px;
+      color: var(--muted);
+      font-size: 0.92rem;
+      line-height: 1.5;
+    }
+    .code-box {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+      margin-bottom: 14px;
+    }
+    .code-label {
+      font-size: 0.75rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--cyan);
+      margin-bottom: 8px;
+    }
+    pre {
+      margin: 0;
+      overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.86rem;
+      color: var(--text);
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+    .actions {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 20px;
+    }
+    button, a.btn {
+      cursor: pointer;
+      border: 1px solid var(--accent);
+      background: var(--accent);
+      color: #fff;
+      font-weight: 700;
+      font-size: 0.9rem;
+      padding: 11px 16px;
+      border-radius: 12px;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: opacity 0.15s ease;
+    }
+    button:hover, a.btn:hover { opacity: 0.9; }
+    a.btn.secondary {
+      background: var(--card);
+      border-color: var(--border);
+      color: var(--text);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 10px;
+    }
+    .feat {
+      background: var(--card);
+      border: 1px solid rgba(66, 58, 88, 0.7);
+      border-radius: 12px;
+      padding: 12px;
+      font-size: 0.85rem;
+    }
+    .feat strong {
+      display: block;
+      margin-bottom: 4px;
+      color: var(--text);
+    }
+    .feat span { color: var(--muted); }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <div class="header">
+      <h1>⋈ Moluk Mo Hub <span class="badge">v9.2</span></h1>
+      <span class="badge green">Delta Mobile Ready</span>
+    </div>
+    <p class="sub">
+      2-Ebenen Mobile-First GUI, Berlin Response AeroRemoteServices (Osiris-Krankenhaus Auto-Revive, HealSelf, Respawn, Instant Repair, Refuel), Player &amp; Team ESP (R15/R6 Skelette), Dual-Mode Car Fly sowie Player &amp; Car Fling.
+    </p>
+
+    <div class="code-box">
+      <div class="code-label">Loadstring (Delta / Mobile / PC)</div>
+      <pre id="loadstringCode">loadstring(game:HttpGet("https://nxztrush.github.io/moluk/MolukMoHub_v8.lua"))()</pre>
+    </div>
+
+    <div class="actions">
+      <button id="copyBtn" type="button">Loadstring kopieren</button>
+      <a class="btn secondary" href="./MolukMoHub_v8.lua" target="_blank" rel="noopener">Raw Lua öffnen</a>
+    </div>
+
+    <div class="grid">
+      <div class="feat">
+        <strong>Berlin Response</strong>
+        <span>Osiris TP/Auto-Fly, HealSelf, Revive, Respawn, Instant Repair &amp; Refuel.</span>
+      </div>
+      <div class="feat">
+        <strong>Player &amp; Team ESP</strong>
+        <span>R15/R6 Skelette, Namen, Team-Tags, HP-Balken &amp; 3 Farbmodi.</span>
+      </div>
+      <div class="feat">
+        <strong>Vehicle &amp; Player</strong>
+        <span>Dual-Mode Car Fly, Flight Pad, Player/Car Fling, Noclip &amp; Low-GFX.</span>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      var base = window.location.origin + window.location.pathname.replace(/\/[^\/]*$/, "/");
+      if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+        var scriptUrl = base + "MolukMoHub_v8.lua";
+        document.getElementById("loadstringCode").textContent =
+          'loadstring(game:HttpGet("' + scriptUrl + '"))()';
+      }
+      document.getElementById("copyBtn").addEventListener("click", function () {
+        var text = document.getElementById("loadstringCode").textContent;
+        navigator.clipboard.writeText(text).then(function () {
+          var btn = document.getElementById("copyBtn");
+          btn.textContent = "Kopiert!";
+          setTimeout(function () { btn.textContent = "Loadstring kopieren"; }, 1800);
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
