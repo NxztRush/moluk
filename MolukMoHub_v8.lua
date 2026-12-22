@@ -16,6 +16,7 @@ local HttpService       = safeService("HttpService")
 local ReplicatedStorage = safeService("ReplicatedStorage")
 local CoreGui           = safeService("CoreGui")
 local VirtualUser       = safeService("VirtualUser")
+local LogService        = safeService("LogService")
 
 -- ============================================================================
 -- 0. RELOAD CLEANUP GUARD
@@ -34,8 +35,10 @@ if type(env) == "table" then
 	end
 end
 
-local HUB_VERSION = "v9.3"
-local CONFIG_FILE = "MolukMoHub_v81_config.json"
+local HUB_VERSION   = "v9.4"
+local CONFIG_FILE   = "MolukMoHub_v81_config.json"
+local GITHUB_REPO   = "NxztRush/moluk"
+local GH_TOKEN_FILE = "MolukMoHub_gh_token.txt"
 
 -- ============================================================================
 -- 1. GAME CONFIG (GROUND TRUTH: VERIFIED AERO PATHS FROM LIVE 256-REMOTE DUMP)
@@ -1023,6 +1026,221 @@ local function createBerlinRemotes(lp, maid, showToast)
 		toggleVehicleLock = function(v) return invokeWithFallback(aero.VehicleLock, "VehicleLock", v) end,
 		openTeamUI        = function(v) return invokeWithFallback(aero.ShowTeamUI, "TeamUI", v) end,
 		jailBuyFree       = function(v) return invokeWithFallback(aero.JailBuyFree, "JailBuyFree", v, { {} }) end,
+	}
+end
+
+local function createDiagnosticsUploader(maid, showToast)
+	local recentLogs = {}
+	if LogService then
+		maid:add(LogService.MessageOut:Connect(function(msg, msgType)
+			if msgType == Enum.MessageType.MessageError or msgType == Enum.MessageType.MessageWarning then
+				local tag = (msgType == Enum.MessageType.MessageError) and "[ERR] " or "[WARN] "
+				table.insert(recentLogs, tag .. tostring(msg))
+				if #recentLogs > 40 then table.remove(recentLogs, 1) end
+			end
+		end))
+	end
+
+	local function loadToken()
+		if type(isfile) == "function" and type(readfile) == "function" then
+			local ok, exists = pcall(isfile, GH_TOKEN_FILE)
+			if ok and exists then
+				local okR, txt = pcall(readfile, GH_TOKEN_FILE)
+				if okR and type(txt) == "string" then
+					return string.gsub(txt, "%s+", "")
+				end
+			end
+		end
+		return ""
+	end
+
+	local function saveToken(tok)
+		local clean = string.gsub(tostring(tok or ""), "%s+", "")
+		if type(writefile) == "function" then
+			pcall(writefile, GH_TOKEN_FILE, clean)
+		end
+		return clean
+	end
+
+	local function uploadToGitHub(title, bodyText, tokenOverride)
+		local fullBody = bodyText .. "\n\n### Recent Console Errors/Warnings (" .. #recentLogs .. ")\n```\n" .. table.concat(recentLogs, "\n") .. "\n```"
+		if type(writefile) == "function" then
+			pcall(writefile, "MolukMoHub_debug.txt", fullBody)
+		end
+
+		local tok = (tokenOverride and string.gsub(tokenOverride, "%s+", "") ~= "") and string.gsub(tokenOverride, "%s+", "") or loadToken()
+		if tok == "" then
+			showToast("Kein GitHub-Token — lokal als MolukMoHub_debug.txt gespeichert", Theme.Amber)
+			return false, "No GitHub token set"
+		end
+
+		local req = (type(request) == "function" and request)
+			or (type(http_request) == "function" and http_request)
+			or (type(http) == "table" and type(http.request) == "function" and http.request)
+			or (type(syn) == "table" and type(syn.request) == "function" and syn.request)
+		if not req or not HttpService then
+			showToast("Executor hat kein request() — lokal gespeichert", Theme.Amber)
+			return false, "No HTTP request function"
+		end
+
+		local ok, resp = pcall(function()
+			return req({
+				Url = "https://api.github.com/repos/" .. GITHUB_REPO .. "/issues",
+				Method = "POST",
+				Headers = {
+					["Authorization"] = "Bearer " .. tok,
+					["Accept"] = "application/vnd.github+json",
+					["Content-Type"] = "application/json",
+					["User-Agent"] = "MolukMoHub-" .. HUB_VERSION,
+				},
+				Body = HttpService:JSONEncode({
+					title = title,
+					body = fullBody,
+				}),
+			})
+		end)
+
+		if ok and type(resp) == "table" and (resp.StatusCode == 201 or resp.StatusCode == 200) then
+			local issueNum = "?"
+			pcall(function()
+				local dec = HttpService:JSONDecode(resp.Body)
+				if dec and dec.number then issueNum = tostring(dec.number) end
+			end)
+			showToast("Debug-Log an GitHub gesendet! (Issue #" .. issueNum .. ")", Theme.Green)
+			return true, "Issue #" .. issueNum
+		else
+			local code = (type(resp) == "table" and resp.StatusCode) or tostring(resp)
+			showToast("GitHub Upload Fehler (" .. tostring(code) .. ") — lokal gespeichert", Theme.Amber)
+			return false, tostring(code)
+		end
+	end
+
+	return {
+		loadToken = loadToken,
+		saveToken = saveToken,
+		upload    = uploadToGitHub,
+		getLogs   = function() return recentLogs end,
+	}
+end
+
+local function createGetCarModule(lp, showToast)
+	local lastModel, lastSeat = nil, nil
+
+	local function trackSeated(vModel, vSeat)
+		if vModel and vModel.Parent and vSeat and vSeat.Parent then
+			lastModel = vModel
+			lastSeat = vSeat
+		end
+	end
+
+	local function matchesOwner(inst)
+		if not inst then return false end
+		local myName = string.lower(lp.Name)
+		local myId = tostring(lp.UserId)
+		if string.find(string.lower(inst.Name), myName, 1, true) then return true end
+		for _, attr in ipairs({ "Owner", "OwnerName", "OwnerId", "Player", "UserId", "Driver" }) do
+			local v = inst:GetAttribute(attr)
+			if v ~= nil then
+				local sv = string.lower(tostring(v))
+				if sv == myName or sv == myId then return true end
+			end
+		end
+		for _, child in ipairs(inst:GetChildren()) do
+			if child:IsA("StringValue") or child:IsA("IntValue") or child:IsA("NumberValue") or child:IsA("ObjectValue") then
+				if matchesAnyKeyword(child.Name, { "owner", "player", "driver" }) then
+					local val = child.Value
+					if val == lp or (val ~= nil and (string.lower(tostring(val)) == myName or tostring(val) == myId)) then
+						return true
+					end
+				end
+			end
+		end
+		return false
+	end
+
+	local function findCar(allowNearestFallback)
+		if lastModel and lastModel.Parent and lastSeat and lastSeat.Parent then
+			return lastModel, lastSeat
+		end
+		local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+		local nearestModel, nearestSeat, nearestDist = nil, nil, math.huge
+		for _, inst in ipairs(workspace:GetDescendants()) do
+			if inst:IsA("VehicleSeat") then
+				local mdl = inst:FindFirstAncestorOfClass("Model")
+				if mdl then
+					if matchesOwner(mdl) or matchesOwner(inst) then
+						lastModel = mdl; lastSeat = inst
+						return mdl, inst
+					end
+					if allowNearestFallback and not inst.Occupant and hrp then
+						local d = (inst.Position - hrp.Position).Magnitude
+						if d < nearestDist then
+							nearestDist = d; nearestModel = mdl; nearestSeat = inst
+						end
+					end
+				end
+			end
+		end
+		if allowNearestFallback and nearestModel and nearestSeat then
+			return nearestModel, nearestSeat
+		end
+		return nil, nil
+	end
+
+	local function tpToCar(allowNearest)
+		local char = lp.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if not hrp or not hum then showToast("Kein Character gefunden", Theme.Amber); return end
+		local mdl, seat = findCar(allowNearest)
+		if not mdl or not seat then
+			showToast("Kein eigenes Auto gefunden — setz dich 1x kurz rein", Theme.Amber)
+			return
+		end
+		pcall(function()
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.AssemblyAngularVelocity = Vector3.zero
+			hrp.CFrame = seat.CFrame + Vector3.new(0, 3.5, 0)
+		end)
+		task.delay(0.15, function()
+			if seat and seat.Parent and not seat.Occupant and hum and hum.Parent then
+				pcall(function() seat:Sit(hum) end)
+			end
+		end)
+		showToast("Zum Auto teleportiert (" .. mdl.Name .. ")", Theme.Green)
+	end
+
+	local function bringCarToMe()
+		local char = lp.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if not hrp then showToast("Kein Character gefunden", Theme.Amber); return end
+		local mdl, seat = findCar(false)
+		if not mdl or not seat then
+			showToast("Kein eigenes Auto gefunden — setz dich 1x kurz rein", Theme.Amber)
+			return
+		end
+		local root = seat.AssemblyRootPart or mdl.PrimaryPart or seat
+		if root.Anchored then
+			showToast("Auto ist verankert — nutze 'TP to My Car'", Theme.Amber)
+			return
+		end
+		local fwd = Vector3.new(hrp.CFrame.LookVector.X, 0, hrp.CFrame.LookVector.Z)
+		fwd = fwd.Magnitude > 1e-4 and fwd.Unit or Vector3.new(0, 0, -1)
+		local destPos = hrp.Position + fwd * 11 + Vector3.new(0, 2.5, 0)
+		local destCF = CFrame.lookAt(destPos, destPos + fwd)
+		pcall(function()
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+			mdl:PivotTo(destCF)
+		end)
+		showToast("Auto hergeholt (" .. mdl.Name .. ")", Theme.Green)
+	end
+
+	return {
+		trackSeated  = trackSeated,
+		tpToMyCar    = function() tpToCar(false) end,
+		tpToNearest  = function() tpToCar(true) end,
+		bringCarToMe = bringCarToMe,
 	}
 end
 
@@ -2165,6 +2383,35 @@ local function boot()
 	-- 14. BERLIN RESPONSE MODULE (VERIFIED AERO REMOTES + AUTO-RESPAWN/HEAL)
 	-- ========================================================================
 	local berlinRem = createBerlinRemotes(lp, maid, showToast)
+	do
+		local diagUp = createDiagnosticsUploader(maid, showToast)
+		local tokBox = create("TextBox", {
+			Size = UDim2.new(1, 0, 0, 34),
+			BackgroundColor3 = Theme.BgCard,
+			Text = diagUp.loadToken(),
+			PlaceholderText = "GitHub Token (nur lokal auf Handy gespeichert)",
+			PlaceholderColor3 = Theme.TextMuted,
+			TextColor3 = Theme.TextMain,
+			Font = Enum.Font.Code,
+			TextSize = 11,
+			ClearTextOnFocus = false,
+			ZIndex = 146,
+			Parent = berlinScanCat,
+		})
+		create("UICorner", { CornerRadius = UDim.new(0, 9), Parent = tokBox })
+		create("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), Parent = tokBox })
+		tokBox.FocusLost:Connect(function()
+			diagUp.saveToken(tokBox.Text)
+			if tokBox.Text ~= "" then showToast("GitHub-Token lokal gespeichert", Theme.Green) end
+		end)
+		addActionButton(berlinScanCat, "Diagnose + Errors -> GitHub senden", Theme.GreenDark, function()
+			task.spawn(function()
+				local diag = berlinRem.runDiagnostics()
+				scanStatusLbl.Text = diag
+				diagUp.upload("Delta Debug Log (" .. HUB_VERSION .. ")", diag, tokBox.Text)
+			end)
+		end)
+	end
 	local lastSafeCF = nil
 	local pendingDeathReturn = false
 	local lastRespawnTry = 0
@@ -2951,6 +3198,16 @@ local function boot()
 		end)
 	end
 
+	do
+		local getCar = createGetCarModule(lp, showToast)
+		maid:add(RunService.Heartbeat:Connect(function()
+			local vM, _, vS = getVehicle()
+			if vM and vS then getCar.trackSeated(vM, vS) end
+		end))
+		addActionButton(vehActCat, "TP to My Car (Auto-Sit)", Theme.AccentSoft, getCar.tpToMyCar)
+		addActionButton(vehActCat, "Bring My Car to Me", Theme.AccentSoft, getCar.bringCarToMe)
+		addActionButton(vehActCat, "TP to Nearest Free Car", Theme.BgCardAlt, getCar.tpToNearest)
+	end
 	addActionButton(vehActCat, "Instant Vehicle Repair (MechanicService)", Theme.AccentSoft, function()
 		berlinRem.instantRepair(true)
 	end)
